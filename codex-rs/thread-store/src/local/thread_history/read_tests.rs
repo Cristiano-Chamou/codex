@@ -1878,6 +1878,162 @@ async fn store_with_mode(history_mode: ThreadHistoryMode) -> (TempDir, LocalThre
     (home, store, thread_id)
 }
 
+#[tokio::test]
+async fn message_receipt_lookup_returns_exact_metadata_without_payload() {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    insert_message_receipt_fixture(db, thread_id, "turn-receipt", 10, "receipt-1", "client-1")
+        .await;
+
+    let matches = store
+        .read_message_receipt(crate::ReadMessageReceiptParams {
+            thread_id,
+            client_user_message_id: "client-1".to_string(),
+            include_archived: false,
+        })
+        .await
+        .expect("read exact message receipt");
+
+    assert_eq!(matches.len(), 1);
+    let receipt = &matches[0];
+    assert_eq!(receipt.user_item_id, "receipt-1");
+    assert_eq!(receipt.turn_id, "turn-receipt");
+    assert_eq!(receipt.turn_status, Some(StoredTurnStatus::Completed));
+    assert_eq!(receipt.turn_started_at_ms, Some(100_000));
+    assert_eq!(receipt.turn_completed_at_ms, Some(101_000));
+    assert_eq!(
+        receipt.assistant_item_id.as_deref(),
+        Some("assistant-receipt-1")
+    );
+    assert_eq!(receipt.assistant_phase.as_deref(), Some("final_answer"));
+    assert_eq!(receipt.assistant_item_completed_at_ms, Some(100_020));
+    let serialized = serde_json::to_string(receipt).expect("serialize metadata receipt");
+    assert!(!serialized.contains("secret"));
+}
+
+#[tokio::test]
+async fn message_receipt_lookup_falls_back_to_legacy_item_json_type() {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    insert_message_receipt_fixture(db, thread_id, "turn-legacy", 10, "legacy-user", "legacy-id")
+        .await;
+    sqlx::query("UPDATE thread_items SET item_type = '' WHERE thread_id = ? AND turn_id = ?")
+        .bind(thread_id.to_string())
+        .bind("turn-legacy")
+        .execute(db)
+        .await
+        .expect("clear legacy item type columns");
+
+    let matches = store
+        .read_message_receipt(crate::ReadMessageReceiptParams {
+            thread_id,
+            client_user_message_id: "legacy-id".to_string(),
+            include_archived: false,
+        })
+        .await
+        .expect("read legacy message receipt");
+
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].user_item_id, "legacy-user");
+    assert_eq!(
+        matches[0].assistant_item_id.as_deref(),
+        Some("assistant-legacy-user")
+    );
+    assert_eq!(matches[0].assistant_phase.as_deref(), Some("final_answer"));
+}
+
+#[tokio::test]
+async fn message_receipt_lookup_reports_no_exact_match() {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let matches = store
+        .read_message_receipt(crate::ReadMessageReceiptParams {
+            thread_id,
+            client_user_message_id: "missing-client-id".to_string(),
+            include_archived: false,
+        })
+        .await
+        .expect("read absent message receipt");
+    assert!(matches.is_empty());
+}
+
+#[tokio::test]
+async fn message_receipt_lookup_caps_duplicate_matches_for_conflict() {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    insert_message_receipt_fixture(db, thread_id, "turn-one", 10, "receipt-one", "same-id").await;
+    insert_message_receipt_fixture(db, thread_id, "turn-two", 20, "receipt-two", "same-id").await;
+
+    let matches = store
+        .read_message_receipt(crate::ReadMessageReceiptParams {
+            thread_id,
+            client_user_message_id: "same-id".to_string(),
+            include_archived: false,
+        })
+        .await
+        .expect("read duplicate message receipts");
+    assert_eq!(matches.len(), 2, "two means duplicate conflict");
+}
+
+async fn insert_message_receipt_fixture(
+    db: &sqlx::SqlitePool,
+    thread_id: ThreadId,
+    turn_id: &str,
+    ordinal: i64,
+    user_item_id: &str,
+    client_user_message_id: &str,
+) {
+    let assistant_item_id = format!("assistant-{user_item_id}");
+    insert_turn(
+        db,
+        thread_id,
+        turn_id,
+        ordinal,
+        "completed",
+        None,
+        Some(user_item_id),
+        Some(&assistant_item_id),
+    )
+    .await;
+    sqlx::query("UPDATE thread_turns SET started_at = 100, completed_at = 101 WHERE thread_id = ? AND turn_id = ?")
+        .bind(thread_id.to_string())
+        .bind(turn_id)
+        .execute(db)
+        .await
+        .expect("set turn timestamps");
+    let user_json = format!(
+        r#"{{"type":"userMessage","id":"{user_item_id}","clientId":"{client_user_message_id}","content":[{{"type":"text","text":"secret user payload"}}]}}"#
+    );
+    sqlx::query("INSERT INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, item_type, item_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'userMessage', ?)")
+        .bind(thread_id.to_string())
+        .bind(turn_id)
+        .bind(user_item_id)
+        .bind(ordinal + 1)
+        .bind(ordinal + 1)
+        .bind(100_001_i64)
+        .bind(Some(100_001_i64))
+        .bind(Some(100_002_i64))
+        .bind(user_json)
+        .execute(db)
+        .await
+        .expect("insert user message item");
+    let assistant_json = format!(
+        r#"{{"type":"agentMessage","id":"{assistant_item_id}","phase":"final_answer","text":"secret assistant payload"}}"#
+    );
+    sqlx::query("INSERT INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, item_type, item_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agentMessage', ?)")
+        .bind(thread_id.to_string())
+        .bind(turn_id)
+        .bind(&assistant_item_id)
+        .bind(ordinal + 2)
+        .bind(ordinal + 2)
+        .bind(100_010_i64)
+        .bind(Some(100_011_i64))
+        .bind(Some(100_020_i64))
+        .bind(assistant_json)
+        .execute(db)
+        .await
+        .expect("insert assistant message item");
+}
+
 fn write_rollout(
     path: &std::path::Path,
     thread_id: ThreadId,

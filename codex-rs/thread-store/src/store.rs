@@ -39,6 +39,7 @@ use crate::MoveThreadToSectionParams;
 use crate::PrepareForkParams;
 use crate::PreparedFork;
 use crate::ProjectMoveOutcome;
+use crate::ReadMessageReceiptParams;
 use crate::ReadThreadByRolloutPathParams;
 use crate::ReadThreadParams;
 use crate::RemoveThreadAttachmentOutcome;
@@ -48,6 +49,7 @@ use crate::ResumeThreadParams;
 use crate::RevertThreadParams;
 use crate::SearchThreadOccurrencesParams;
 use crate::SearchThreadsParams;
+use crate::StoredMessageReceipt;
 use crate::StoredModelContext;
 use crate::StoredProject;
 use crate::StoredProjectsPage;
@@ -804,6 +806,18 @@ pub trait ThreadStore: Any + Send + Sync {
         Box::pin(async {
             Err(ThreadStoreError::Unsupported {
                 operation: "list_items",
+            })
+        })
+    }
+
+    /// Reads exact persisted user-message receipts without returning item payloads.
+    fn read_message_receipt(
+        &self,
+        _params: ReadMessageReceiptParams,
+    ) -> ThreadStoreFuture<'_, Vec<StoredMessageReceipt>> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "thread/messageReceipt/read",
             })
         })
     }

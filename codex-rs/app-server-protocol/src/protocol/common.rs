@@ -953,6 +953,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadItemsListResponse,
     },
+    #[experimental("thread/messageReceipt/read")]
+    ThreadMessageReceiptRead => "thread/messageReceipt/read" {
+        params: v2::ThreadMessageReceiptReadParams,
+        serialization: None,
+        response: v2::ThreadMessageReceiptReadResponse,
+    },
     #[experimental("thread/items/read")]
     ThreadItemsRead => "thread/items/read" {
         params: v2::ThreadItemsReadParams,

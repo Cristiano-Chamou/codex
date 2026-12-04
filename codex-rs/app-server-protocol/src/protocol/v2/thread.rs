@@ -2120,6 +2120,84 @@ pub struct ThreadItemsListResponse {
     pub backwards_cursor: Option<String>,
 }
 
+/// Exact, metadata-only readback for one persisted user message.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMessageReceiptReadParams {
+    pub thread_id: String,
+    pub client_user_message_id: String,
+}
+
+#[derive(
+    Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS, ExperimentalApi,
+)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export_to = "v2/")]
+pub enum ThreadMessageReceiptStatus {
+    /// No matching message was observed in the requested thread's own persisted rows.
+    NotObserved,
+    /// Exactly one matching message was observed in the persisted thread history.
+    Persisted,
+    /// Two or more matching messages were observed; no receipt is selected.
+    DuplicateConflict,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMessageReceiptReadResponse {
+    pub thread_id: String,
+    pub client_user_message_id: String,
+    pub status: ThreadMessageReceiptStatus,
+    /// Exact count for 0 or 1; saturated at 2 to mean "2 or more".
+    pub match_count: u8,
+    /// Present only when exactly one persisted message matched.
+    pub receipt: Option<ThreadMessageReceipt>,
+    pub coverage: ThreadMessageReceiptCoverage,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMessageReceiptCoverage {
+    /// This lookup covers rows owned by this thread ID in the persisted history index.
+    pub thread_id: String,
+    /// `exactThreadRows`; does not cover inherited fork history or other stores.
+    pub scope: String,
+    pub exact_thread_rows_complete: bool,
+    /// Unix timestamp in milliseconds when this readback query completed.
+    #[ts(type = "number")]
+    pub readback_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMessageReceipt {
+    pub user_item_id: String,
+    pub turn_id: String,
+    /// Timestamp stored for the exact user item; it may be producer supplied or a projection fallback.
+    #[ts(type = "number")]
+    pub user_item_created_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub user_item_started_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub user_item_completed_at_ms: Option<i64>,
+    pub turn_status: Option<TurnStatus>,
+    #[ts(type = "number | null")]
+    pub turn_started_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub turn_completed_at_ms: Option<i64>,
+    pub assistant_item_id: Option<String>,
+    /// Phase stored on the assistant item, if available (for example `final_answer`).
+    pub assistant_phase: Option<String>,
+    #[ts(type = "number | null")]
+    pub assistant_item_started_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub assistant_item_completed_at_ms: Option<i64>,
+}
+
 /// EXPERIMENTAL - retrieve a bounded set of persisted items from one turn.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

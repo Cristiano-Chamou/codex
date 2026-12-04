@@ -14,6 +14,8 @@ use super::turn_lookup::find_turn;
 use crate::ItemPage;
 use crate::ListItemsParams;
 use crate::ListTurnsParams;
+use crate::ReadMessageReceiptParams;
+use crate::StoredMessageReceipt;
 use crate::StoredThreadItem;
 use crate::StoredTurn;
 use crate::StoredTurnError;
@@ -195,6 +197,123 @@ pub(in crate::local) async fn list_items(
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
     })
+}
+
+pub(in crate::local) async fn read_message_receipt(
+    store: &LocalThreadStore,
+    params: ReadMessageReceiptParams,
+) -> ThreadStoreResult<Vec<StoredMessageReceipt>> {
+    validate_thread_for_paginated_reads(
+        store,
+        params.thread_id,
+        params.include_archived,
+        "thread/messageReceipt/read",
+    )
+    .await?;
+    if params.client_user_message_id.is_empty() {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: "clientUserMessageId must not be empty".to_string(),
+        });
+    }
+
+    // Match the client id inside SQLite and select metadata columns only. Item payload JSON is
+    // neither returned from the query nor deserialized by the receipt path.
+    let rows = sqlx::query(
+        r#"
+SELECT
+    user_item.item_id AS user_item_id,
+    user_item.turn_id AS turn_id,
+    user_item.created_at_ms AS user_item_created_at_ms,
+    user_item.started_at_ms AS user_item_started_at_ms,
+    user_item.completed_at_ms AS user_item_completed_at_ms,
+    turn.status AS turn_status,
+    turn.started_at AS turn_started_at_s,
+    turn.completed_at AS turn_completed_at_s,
+    CASE WHEN COALESCE(
+        NULLIF(assistant_item.item_type, ''),
+        json_extract(assistant_item.item_json, '$.type')
+    ) = 'agentMessage' THEN assistant_item.item_id END
+        AS assistant_item_id,
+    CASE WHEN COALESCE(
+        NULLIF(assistant_item.item_type, ''),
+        json_extract(assistant_item.item_json, '$.type')
+    ) = 'agentMessage'
+        THEN json_extract(assistant_item.item_json, '$.phase') END AS assistant_phase,
+    CASE WHEN COALESCE(
+        NULLIF(assistant_item.item_type, ''),
+        json_extract(assistant_item.item_json, '$.type')
+    ) = 'agentMessage' THEN assistant_item.started_at_ms END
+        AS assistant_item_started_at_ms,
+    CASE WHEN COALESCE(
+        NULLIF(assistant_item.item_type, ''),
+        json_extract(assistant_item.item_json, '$.type')
+    ) = 'agentMessage' THEN assistant_item.completed_at_ms END
+        AS assistant_item_completed_at_ms
+FROM thread_items AS user_item
+LEFT JOIN thread_turns AS turn
+    ON turn.thread_id = user_item.thread_id AND turn.turn_id = user_item.turn_id
+LEFT JOIN thread_items AS assistant_item
+    ON assistant_item.thread_id = turn.thread_id
+    AND assistant_item.turn_id = turn.turn_id
+    AND assistant_item.item_id = turn.final_agent_item_id
+WHERE user_item.thread_id = ?
+  AND COALESCE(
+      NULLIF(user_item.item_type, ''),
+      json_extract(user_item.item_json, '$.type')
+  ) = 'userMessage'
+  AND json_extract(user_item.item_json, '$.clientId') = ?
+LIMIT 2
+        "#,
+    )
+    .bind(params.thread_id.to_string())
+    .bind(params.client_user_message_id)
+    .fetch_all(store.thread_history_db().await?)
+    .await
+    .map_err(super::thread_history_error)?;
+
+    rows.into_iter()
+        .map(|row| {
+            let turn_status = row
+                .try_get::<Option<String>, _>("turn_status")?
+                .map(|status| match status.as_str() {
+                    "completed" => Ok(StoredTurnStatus::Completed),
+                    "interrupted" => Ok(StoredTurnStatus::Interrupted),
+                    "failed" => Ok(StoredTurnStatus::Failed),
+                    "inProgress" => Ok(StoredTurnStatus::InProgress),
+                    _ => Err(ThreadStoreError::Internal {
+                        message: "unknown stored turn status during receipt lookup".to_string(),
+                    }),
+                })
+                .transpose()?;
+            let turn_started_at_s = row.try_get::<Option<i64>, _>("turn_started_at_s")?;
+            let turn_completed_at_s = row.try_get::<Option<i64>, _>("turn_completed_at_s")?;
+            let seconds_to_millis = |seconds: Option<i64>| {
+                seconds
+                    .map(|value| {
+                        value
+                            .checked_mul(1_000)
+                            .ok_or_else(|| ThreadStoreError::Internal {
+                                message: "stored turn timestamp is out of range".to_string(),
+                            })
+                    })
+                    .transpose()
+            };
+            Ok(StoredMessageReceipt {
+                user_item_id: row.try_get("user_item_id")?,
+                turn_id: row.try_get("turn_id")?,
+                user_item_created_at_ms: row.try_get("user_item_created_at_ms")?,
+                user_item_started_at_ms: row.try_get("user_item_started_at_ms")?,
+                user_item_completed_at_ms: row.try_get("user_item_completed_at_ms")?,
+                turn_status,
+                turn_started_at_ms: seconds_to_millis(turn_started_at_s)?,
+                turn_completed_at_ms: seconds_to_millis(turn_completed_at_s)?,
+                assistant_item_id: row.try_get("assistant_item_id")?,
+                assistant_phase: row.try_get("assistant_phase")?,
+                assistant_item_started_at_ms: row.try_get("assistant_item_started_at_ms")?,
+                assistant_item_completed_at_ms: row.try_get("assistant_item_completed_at_ms")?,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn validate_thread_for_paginated_reads(

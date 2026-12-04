@@ -631,6 +631,32 @@ pub struct ListItemsParams {
     pub before_updated_at_ordinal: Option<u64>,
 }
 
+/// Exact lookup for a persisted user message, scoped to one thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMessageReceiptParams {
+    pub thread_id: ThreadId,
+    pub client_user_message_id: String,
+    pub include_archived: bool,
+}
+
+/// Metadata for one exact persisted user message and the terminal assistant item in its turn.
+/// This deliberately excludes all item payload JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessageReceipt {
+    pub user_item_id: String,
+    pub turn_id: String,
+    pub user_item_created_at_ms: i64,
+    pub user_item_started_at_ms: Option<i64>,
+    pub user_item_completed_at_ms: Option<i64>,
+    pub turn_status: Option<StoredTurnStatus>,
+    pub turn_started_at_ms: Option<i64>,
+    pub turn_completed_at_ms: Option<i64>,
+    pub assistant_item_id: Option<String>,
+    pub assistant_phase: Option<String>,
+    pub assistant_item_started_at_ms: Option<i64>,
+    pub assistant_item_completed_at_ms: Option<i64>,
+}
+
 /// The ordinal to use when listing persisted items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemSortKey {

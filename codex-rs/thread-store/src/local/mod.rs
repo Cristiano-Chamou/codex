@@ -100,6 +100,7 @@ use crate::PersistContext;
 use crate::PrepareForkParams;
 use crate::PreparedFork;
 use crate::ProjectMoveOutcome;
+use crate::ReadMessageReceiptParams;
 use crate::ReadThreadByRolloutPathParams;
 use crate::ReadThreadParams;
 use crate::RemoveThreadAttachmentOutcome;
@@ -109,6 +110,7 @@ use crate::ResumeThreadParams;
 use crate::RevertThreadParams;
 use crate::SearchThreadOccurrencesParams;
 use crate::SearchThreadsParams;
+use crate::StoredMessageReceipt;
 use crate::StoredModelContext;
 use crate::StoredProject;
 use crate::StoredProjectsPage;
@@ -522,6 +524,14 @@ impl LocalThreadStore {
         thread_history::list_items(self, params).await
     }
 
+    /// Reads an exact persisted user-message receipt without loading item payloads.
+    pub async fn read_message_receipt(
+        &self,
+        params: ReadMessageReceiptParams,
+    ) -> ThreadStoreResult<Vec<StoredMessageReceipt>> {
+        thread_history::read_message_receipt(self, params).await
+    }
+
     /// Reads the independent realtime projection without starting a runtime.
     pub async fn list_realtime(
         &self,
@@ -888,6 +898,13 @@ impl ThreadStore for LocalThreadStore {
 
     fn list_items(&self, params: ListItemsParams) -> ThreadStoreFuture<'_, ItemPage> {
         Box::pin(LocalThreadStore::list_items(self, params))
+    }
+
+    fn read_message_receipt(
+        &self,
+        params: ReadMessageReceiptParams,
+    ) -> ThreadStoreFuture<'_, Vec<StoredMessageReceipt>> {
+        Box::pin(LocalThreadStore::read_message_receipt(self, params))
     }
 
     fn list_timeline(&self, params: ListTimelineParams) -> ThreadStoreFuture<'_, TimelinePage> {

@@ -1096,6 +1096,83 @@ impl ThreadRequestProcessor {
             .map(|response| Some(response.into()))
     }
 
+    pub(crate) async fn thread_message_receipt_read(
+        &self,
+        params: ThreadMessageReceiptReadParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let thread_id = ThreadId::from_string(&params.thread_id)
+            .map_err(|error| invalid_request(format!("invalid thread id: {error}")))?;
+        if params.client_user_message_id.trim().is_empty()
+            || params.client_user_message_id.len() > 256
+        {
+            return Err(invalid_params(
+                "clientUserMessageId must contain 1 to 256 bytes",
+            ));
+        }
+        let matches = self
+            .thread_store
+            .read_message_receipt(StoreReadMessageReceiptParams {
+                thread_id,
+                client_user_message_id: params.client_user_message_id.clone(),
+                include_archived: true,
+            })
+            .await
+            .map_err(|error| match error {
+                ThreadStoreError::Unsupported { .. } => method_not_found(
+                    "thread/messageReceipt/read requires persisted paginated history",
+                ),
+                ThreadStoreError::InvalidRequest { message } => invalid_request(message),
+                ThreadStoreError::ThreadNotFound { thread_id } => {
+                    invalid_request(format!("no rollout found for thread id {thread_id}"))
+                }
+                error => internal_error(format!("failed to read message receipt: {error}")),
+            })?;
+        let match_count = matches.len().min(2) as u8;
+        let status = match match_count {
+            0 => ThreadMessageReceiptStatus::NotObserved,
+            1 => ThreadMessageReceiptStatus::Persisted,
+            _ => ThreadMessageReceiptStatus::DuplicateConflict,
+        };
+        let receipt = if match_count == 1 {
+            let stored = matches.into_iter().next().expect("one receipt match");
+            Some(ThreadMessageReceipt {
+                user_item_id: stored.user_item_id,
+                turn_id: stored.turn_id,
+                user_item_created_at_ms: stored.user_item_created_at_ms,
+                user_item_started_at_ms: stored.user_item_started_at_ms,
+                user_item_completed_at_ms: stored.user_item_completed_at_ms,
+                turn_status: stored.turn_status.map(|status| match status {
+                    StoredTurnStatus::Completed => TurnStatus::Completed,
+                    StoredTurnStatus::Interrupted => TurnStatus::Interrupted,
+                    StoredTurnStatus::Failed => TurnStatus::Failed,
+                    StoredTurnStatus::InProgress => TurnStatus::InProgress,
+                }),
+                turn_started_at_ms: stored.turn_started_at_ms,
+                turn_completed_at_ms: stored.turn_completed_at_ms,
+                assistant_item_id: stored.assistant_item_id,
+                assistant_phase: stored.assistant_phase,
+                assistant_item_started_at_ms: stored.assistant_item_started_at_ms,
+                assistant_item_completed_at_ms: stored.assistant_item_completed_at_ms,
+            })
+        } else {
+            None
+        };
+        let response = ThreadMessageReceiptReadResponse {
+            thread_id: thread_id.to_string(),
+            client_user_message_id: params.client_user_message_id,
+            status,
+            match_count,
+            receipt,
+            coverage: ThreadMessageReceiptCoverage {
+                thread_id: thread_id.to_string(),
+                scope: "exactThreadRows".to_string(),
+                exact_thread_rows_complete: true,
+                readback_at_ms: chrono::Utc::now().timestamp_millis(),
+            },
+        };
+        Ok(Some(response.into()))
+    }
+
     pub(crate) async fn thread_timeline_list(
         &self,
         params: ThreadTimelineListParams,

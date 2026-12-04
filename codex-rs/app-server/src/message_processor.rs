@@ -1745,6 +1745,11 @@ impl MessageProcessor {
                     .thread_items_list(&request_id, params)
                     .await
             }
+            ClientRequest::ThreadMessageReceiptRead { params, .. } => {
+                self.thread_processor
+                    .thread_message_receipt_read(params)
+                    .await
+            }
             ClientRequest::ThreadItemsRead { params, .. } => {
                 self.thread_processor.thread_items_read(params).await
             }
